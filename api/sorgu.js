@@ -2,7 +2,7 @@
  * APK Token Botu — Vercel Serverless
  * • Admin APK yükler (Telegram'da saklanır)
  * • Free (3 hak) / Premium (sınırsız) bölümler
- * • Premium satın al → @suprapanel'e yönlendir
+ * • Premium satın al → doğrudan @suprapanel'e yönlendirir (Stars yok)
  * • % ilerleme (Telegram'da düzenleme ile)
  * • CPU/RAM düşük — serverless uyumlu
  */
@@ -19,15 +19,6 @@ const FREE_USES = 3;
 const USERS = global.__USERS__ || (global.__USERS__ = new Map());
 const APKS = global.__APKS__ || (global.__APKS__ = []);
 const PENDING = global.__PENDING__ || (global.__PENDING__ = new Map());
-
-// Premium paketler (yıldızla)
-const PREMIUM_PLANS = [
-  { id: "p1d", days: 1,   stars: 50,   label: "1 Gün" },
-  { id: "p7d", days: 7,   stars: 150,  label: "1 Hafta" },
-  { id: "p30d", days: 30,  stars: 400,  label: "1 Ay" },
-  { id: "p90d", days: 90,  stars: 900,  label: "3 Ay" },
-  { id: "p365d", days: 365, stars: 2500, label: "1 Yıl" },
-];
 
 // ═══════════════════════════════════════════════════════════════
 // TELEGRAM API (fetch — hafif)
@@ -71,8 +62,7 @@ async function tgDownload(fileId) {
 }
 
 // ═══════════════════════════════════════════════════════════════
-// DB (in-memory, Vercel'de kalıcı değil — kısa süreli)
-// Not: Kalıcılık için harici DB (Redis/Supabase) gerekir
+// DB (in-memory)
 // ═══════════════════════════════════════════════════════════════
 function getUser(uid) {
   if (!USERS.has(uid)) {
@@ -123,28 +113,13 @@ function adminMenu() {
   };
 }
 
-function apkList(u, premiumOnly) {
-  const isAdmin = u.uid === ADMIN_ID;
-  const filtered = APKS.filter(a => premiumOnly ? a.premium : true);
-  if (filtered.length === 0) {
-    return { inline_keyboard: [[{ text: "◀️ Geri", callback_data: "home" }]] };
-  }
-  const rows = filtered.map((a, i) => ([{
-    text: `📱 ${a.name} (${a.size_mb || "?"} MB)`,
-    callback_data: `apk:${a.id}`,
-  }]));
-  rows.push([{ text: "◀️ Geri", callback_data: "home" }]);
-  return { inline_keyboard: rows };
-}
-
 function premiumBuyMenu() {
-  const rows = PREMIUM_PLANS.map(p => ([{
-    text: `💎 ${p.label} — ${p.stars} ⭐`,
-    callback_data: `pay:${p.id}`,
-  }]));
-  rows.push([{ text: "💬 @suprapanel ile iletişim", url: "https://t.me/suprapanel" }]);
-  rows.push([{ text: "◀️ Geri", callback_data: "home" }]);
-  return { inline_keyboard: rows };
+  return {
+    inline_keyboard: [
+      [{ text: "💬 @suprapanel ile iletişime geç", url: "https://t.me/suprapanel" }],
+      [{ text: "◀️ Geri", callback_data: "home" }],
+    ],
+  };
 }
 
 function cancelMenu() {
@@ -152,11 +127,8 @@ function cancelMenu() {
 }
 
 // ═══════════════════════════════════════════════════════════════
-// APK ENJEKSİYON (Vercel'de bellek içi)
+// APK ENJEKSİYON (Vercel — adm-zip)
 // ═══════════════════════════════════════════════════════════════
-// Not: Vercel'de zip açma için "adm-zip" veya "jszip" gerekir
-// package.json'a ekle: "adm-zip": "^0.5.16"
-
 async function injectApk(templateBuffer, token, appId, progressCb) {
   try {
     const AdmZip = (await import("adm-zip")).default;
@@ -165,18 +137,22 @@ async function injectApk(templateBuffer, token, appId, progressCb) {
     if (progressCb) progressCb(20, "📦 APK açıldı");
     await new Promise(r => setTimeout(r, 200));
 
-    // assets/token.txt
+    if (!zip.getEntry("assets/")) {
+      zip.addFile("assets/", Buffer.alloc(0));
+    }
+
     if (progressCb) progressCb(40, "🔑 token.txt yazılıyor");
-    zip.updateFile("assets/token.txt", Buffer.from(token, "utf-8"));
-    if (!zip.getEntry("assets/token.txt")) {
+    if (zip.getEntry("assets/token.txt")) {
+      zip.updateFile("assets/token.txt", Buffer.from(token, "utf-8"));
+    } else {
       zip.addFile("assets/token.txt", Buffer.from(token, "utf-8"));
     }
     await new Promise(r => setTimeout(r, 300));
 
-    // assets/id.txt
     if (progressCb) progressCb(60, "🆔 id.txt yazılıyor");
-    zip.updateFile("assets/id.txt", Buffer.from(appId, "utf-8"));
-    if (!zip.getEntry("assets/id.txt")) {
+    if (zip.getEntry("assets/id.txt")) {
+      zip.updateFile("assets/id.txt", Buffer.from(appId, "utf-8"));
+    } else {
       zip.addFile("assets/id.txt", Buffer.from(appId, "utf-8"));
     }
     await new Promise(r => setTimeout(r, 300));
@@ -211,7 +187,6 @@ async function handleUpdate(update) {
     u.full_name = msg.from.first_name;
     const isAdmin = uid === ADMIN_ID;
 
-    // /start
     if (text === "/start") {
       await tgSend(chatId,
         `📱 *${botName}*\n\n` +
@@ -223,7 +198,11 @@ async function handleUpdate(update) {
       return;
     }
 
-    // Bekleyen işlem var mı?
+    if (text === "/admin" && isAdmin) {
+      await tgSend(chatId, "🛠 *Admin Panel*", adminMenu());
+      return;
+    }
+
     const pending = PENDING.get(uid);
     if (pending) {
       PENDING.delete(uid);
@@ -236,27 +215,78 @@ async function handleUpdate(update) {
           return;
         }
         const apkId = Date.now().toString();
-        const sizeMb = Math.round(doc.file_size / 1024 / 1024 * 10) / 10;
-
-        // Premium mu? Pending'den al
-        const isPremiumApk = pending.premium || false;
+        const sizeMb = Math.round((doc.file_size / 1024 / 1024) * 10) / 10;
 
         APKS.push({
           id: apkId,
           name: doc.file_name,
           file_id: doc.file_id,
           size_mb: sizeMb,
-          premium: isPremiumApk,
+          premium: pending.premium || false,
           uploaded_at: new Date().toISOString(),
         });
 
         await tgSend(chatId,
-          `✅ APK yüklendi!\n\n📱 ${doc.file_name}\n📦 ${sizeMb} MB\n${isPremiumApk ? "💎 Premium" : "🆓 Free"}`,
+          `✅ APK yüklendi!\n\n📱 ${doc.file_name}\n📦 ${sizeMb} MB\n${pending.premium ? "💎 Premium" : "🆓 Free"}`,
           adminMenu());
         return;
       }
 
-      // APK oluşturma: token geldi
+      // Admin: Premium ver
+      if (pending.type === "admin_give" && isAdmin) {
+        let targetId = null;
+        const t = text.replace("@", "");
+        if (/^\d+$/.test(t)) targetId = parseInt(t);
+        else {
+          for (const [id, usr] of USERS.entries()) {
+            if (usr.username && usr.username.toLowerCase() === t.toLowerCase()) {
+              targetId = id;
+              break;
+            }
+          }
+        }
+        if (!targetId) {
+          await tgSend(chatId, "❌ Kullanıcı bulunamadı. Tekrar dene:", cancelMenu());
+          PENDING.set(uid, { type: "admin_give" });
+          return;
+        }
+        const target = getUser(targetId);
+        const until = new Date(Date.now() + 30 * 86400000);
+        target.is_premium = true;
+        target.premium_until = until.toISOString();
+        await tgSend(chatId, `✅ Premium verildi!\n\n👤 ${targetId}\n📅 30 gün\nBitiş: ${until.toLocaleDateString("tr-TR")}`, adminMenu());
+        try {
+          await tgSend(targetId, `🎉 Premium aktif!\n\nBitiş: ${until.toLocaleDateString("tr-TR")}`);
+        } catch {}
+        return;
+      }
+
+      // Admin: Premium sil
+      if (pending.type === "admin_revoke" && isAdmin) {
+        let targetId = null;
+        const t = text.replace("@", "");
+        if (/^\d+$/.test(t)) targetId = parseInt(t);
+        else {
+          for (const [id, usr] of USERS.entries()) {
+            if (usr.username && usr.username.toLowerCase() === t.toLowerCase()) {
+              targetId = id;
+              break;
+            }
+          }
+        }
+        if (!targetId) {
+          await tgSend(chatId, "❌ Kullanıcı bulunamadı. Tekrar:", cancelMenu());
+          PENDING.set(uid, { type: "admin_revoke" });
+          return;
+        }
+        const target = getUser(targetId);
+        target.is_premium = false;
+        target.premium_until = null;
+        await tgSend(chatId, `✅ Premium silindi: ${targetId}`, adminMenu());
+        return;
+      }
+
+      // APK: token
       if (pending.type === "apk_token") {
         if (text.length < 4) {
           await tgSend(chatId, "❌ Token 4+ karakter olmalı. Tekrar gönder:");
@@ -268,7 +298,7 @@ async function handleUpdate(update) {
         return;
       }
 
-      // APK oluşturma: ID geldi → APK üret
+      // APK: ID → üret
       if (pending.type === "apk_id") {
         const apk = pending.apk;
         const token = pending.token;
@@ -280,19 +310,17 @@ async function handleUpdate(update) {
           return;
         }
 
-        // Kredi kontrolü
-        if (apk.premium && !isPremium(u)) {
-          await tgSend(chatId, "💎 Premium gerekli! /start → Premium Al");
+        if (apk.premium && !isPremium(u) && !isAdmin) {
+          await tgSend(chatId, "💎 Premium gerekli! /start → Premium Al", premiumBuyMenu());
           return;
         }
         if (!apk.premium && !isPremium(u) && u.free_uses <= 0) {
-          await tgSend(chatId, "❌ Free hakkın bitti! /start → Premium Al");
+          await tgSend(chatId, "❌ Free hakkın bitti! /start → Premium Al", premiumBuyMenu());
           return;
         }
 
         const statusMsg = await tgSend(chatId, "⏳ *APK oluşturuluyor...*\n\n[░░░░░░░░░░] 0%\n📦 Başlıyor");
 
-        // İndir + inject
         const templateBuf = await tgDownload(apk.file_id);
         if (!templateBuf) {
           await tgEdit(chatId, statusMsg.result.message_id, "❌ APK indirilemedi.");
@@ -313,24 +341,22 @@ async function handleUpdate(update) {
           return;
         }
 
-        // Dosyayı gönder
         const outName = `${apk.name.replace(".apk", "")}_${uid}_${Date.now()}.apk`;
         await tgEdit(chatId, statusMsg.result.message_id, "📤 Gönderiliyor...");
 
         const fd = new FormData();
         fd.append("chat_id", chatId);
         fd.append("document", new Blob([outBuf]), outName);
-        fd.append("caption", `✅ APK hazır!\n\n📱 ${apk.name}\n🆔 ID: ${appId}\n🔑 Token: ${token.slice(0,10)}...`);
+        fd.append("caption", `✅ APK hazır!\n\n📱 ${apk.name}\n🆔 ID: ${appId}\n🔑 Token: ${token.slice(0, 10)}...`);
 
         const r = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendDocument`, {
           method: "POST", body: fd,
         });
 
         if (r.ok) {
-          // Kredi düş
           if (isPremium(u)) u.total_apk++;
           else u.free_uses = Math.max(0, u.free_uses - 1);
-          await tgEdit(chatId, statusMsg.result.message_id, "✅ Video tamamlandı!");
+          await tgEdit(chatId, statusMsg.result.message_id, "✅ APK gönderildi!");
         } else {
           await tgEdit(chatId, statusMsg.result.message_id, "❌ Gönderilemedi.");
         }
@@ -355,7 +381,6 @@ async function handleUpdate(update) {
 
     const data = cb.data;
 
-    // Ana menü
     if (data === "home") {
       await tgEdit(chatId, cb.message.message_id,
         `📱 *Ana Menü*\n\nDurum: ${isPremium(u) ? "💎 Premium" : `🆓 ${u.free_uses} hak`}`,
@@ -363,23 +388,21 @@ async function handleUpdate(update) {
       return;
     }
 
-    // Durum
     if (data === "status") {
       const prem = isPremium(u);
       const txt = prem
-        ? `💎 *Premium*\nBitiş: ${u.premium_until?.slice(0,10) || "∞"}\nToplam APK: ${u.total_apk}`
+        ? `💎 *Premium*\nBitiş: ${u.premium_until?.slice(0, 10) || "∞"}\nToplam APK: ${u.total_apk}`
         : `🆓 *Free*\nKalan: ${u.free_uses}\nToplam: ${u.total_apk}\n\n⭐ Premium ile sınırsız!`;
       await tgEdit(chatId, cb.message.message_id, txt,
         { inline_keyboard: [[{ text: "◀️ Geri", callback_data: "home" }]] });
       return;
     }
 
-    // Free liste
     if (data === "free:list") {
       const freeApks = APKS.filter(a => !a.premium);
       if (freeApks.length === 0) {
         await tgEdit(chatId, cb.message.message_id,
-          "📭 Henüz APK yüklenmemiş. Admin yüklediğinde burada görünecek.",
+          "📭 Henüz APK yüklenmemiş.",
           { inline_keyboard: [[{ text: "◀️ Geri", callback_data: "home" }]] });
         return;
       }
@@ -393,7 +416,6 @@ async function handleUpdate(update) {
       return;
     }
 
-    // Premium liste
     if (data === "prem:list") {
       if (!isPremium(u) && !isAdmin) {
         await tgEdit(chatId, cb.message.message_id,
@@ -421,7 +443,6 @@ async function handleUpdate(update) {
       return;
     }
 
-    // APK seç
     if (data.startsWith("apk:")) {
       const apkId = data.slice(4);
       const apk = APKS.find(a => a.id === apkId);
@@ -446,45 +467,15 @@ async function handleUpdate(update) {
       return;
     }
 
-    // Premium satın al
     if (data === "buy_premium") {
       await tgEdit(chatId, cb.message.message_id,
-        "⭐ *Premium Paketler*\n\n" +
-        "Ödeme için aşağıdan paket seç:\n" +
-        "Veya doğrudan @suprapanel ile iletişime geç.",
+        "⭐ *Premium Satın Al*\n\n" +
+        "Premium satın almak için doğrudan admin ile iletişime geç:\n\n" +
+        "👤 @suprapanel",
         premiumBuyMenu());
       return;
     }
 
-    // Ödeme (Stars)
-    if (data.startsWith("pay:")) {
-      const planId = data.slice(4);
-      const plan = PREMIUM_PLANS.find(p => p.id === planId);
-      if (!plan) return;
-      // Telegram Stars ile invoice gönder
-      try {
-        await tgApi("sendInvoice", {
-          chat_id: chatId,
-          title: `💎 Premium ${plan.label}`,
-          description: `${plan.days} gün sınırsız APK`,
-          payload: plan.id,
-          currency: "XTR",
-          prices: [{ label: `${plan.days} gün`, amount: plan.stars }],
-          provider_token: "",
-        });
-        await tgEdit(chatId, cb.message.message_id, "💳 Ödeme ekranı açıldı.");
-      } catch {
-        await tgEdit(chatId, cb.message.message_id,
-          `💬 *Ödeme Hatası*\n\nLütfen doğrudan @suprapanel ile iletişime geç.`,
-          { inline_keyboard: [
-            [{ text: "💬 @suprapanel", url: "https://t.me/suprapanel" }],
-            [{ text: "◀️ Geri", callback_data: "home" }],
-          ]});
-      }
-      return;
-    }
-
-    // Admin
     if (data === "admin:panel") {
       if (!isAdmin) {
         await tgEdit(chatId, cb.message.message_id, "⛔ Yetkin yok.");
@@ -523,7 +514,7 @@ async function handleUpdate(update) {
         return;
       }
       const list = APKS.map((a, i) =>
-        `${i+1}. ${a.premium ? "💎" : "🆓"} ${a.name} (${a.size_mb} MB)`
+        `${i + 1}. ${a.premium ? "💎" : "🆓"} ${a.name} (${a.size_mb} MB)`
       ).join("\n");
       await tgEdit(chatId, cb.message.message_id, `📋 *APK Listesi*\n\n${list}`, adminMenu());
       return;
@@ -577,36 +568,6 @@ async function handleUpdate(update) {
     await tgEdit(chatId, cb.message.message_id, "Menü:", mainMenu(u, isAdmin));
     return;
   }
-
-  // ═══ ÖDEME ═══
-  if (update.pre_checkout_query) {
-    await tgApi("answerPreCheckoutQuery", {
-      pre_checkout_query_id: update.pre_checkout_query.id,
-      ok: true,
-    });
-    return;
-  }
-
-  if (update.message?.successful_payment) {
-    const sp = update.message.successful_payment;
-    const uid = update.message.from.id;
-    const u = getUser(uid);
-    const plan = PREMIUM_PLANS.find(p => p.id === sp.invoice_payload);
-    if (!plan) return;
-    const until = new Date();
-    if (isPremium(u) && u.premium_until) {
-      const cur = new Date(u.premium_until);
-      until.setTime(Math.max(cur.getTime(), Date.now()) + plan.days * 86400000);
-    } else {
-      until.setTime(Date.now() + plan.days * 86400000);
-    }
-    u.is_premium = true;
-    u.premium_until = until.toISOString();
-    await tgSend(uid,
-      `🎉 *Ödeme Başarılı!*\n\n💎 Premium ${plan.label}\nBitiş: ${until.toLocaleDateString("tr-TR")}`,
-      mainMenu(u, uid === ADMIN_ID));
-    return;
-  }
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -614,6 +575,7 @@ async function handleUpdate(update) {
 // ═══════════════════════════════════════════════════════════════
 export default async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
+
   if (req.method === "GET") {
     return res.status(200).json({
       ok: true,
